@@ -1,0 +1,14 @@
+.git
+**/target
+.idea
+.vscode
+**/*.iml
+**/*.log
+.run
+.env
+**/.env
+**/*.mv.db
+**/*.trace.db
+**/*.lock.db
+.DS_Store
+Thumbs.db
