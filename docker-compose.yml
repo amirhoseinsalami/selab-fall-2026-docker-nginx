@@ -1,0 +1,77 @@
+services:
+  db:
+    image: postgres:16-alpine
+
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB}
+      POSTGRES_USER: ${POSTGRES_USER}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
+
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          pg_isready -h 127.0.0.1
+          -U "$${POSTGRES_USER}" -d "$${POSTGRES_DB}"
+          && PGPASSWORD="$${POSTGRES_PASSWORD}" psql
+          -h 127.0.0.1 -U "$${POSTGRES_USER}"
+          -d "$${POSTGRES_DB}" -c 'SELECT 1' >/dev/null
+      interval: 5s
+      timeout: 5s
+      retries: 10
+
+    networks:
+      - data
+
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile
+
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/${POSTGRES_DB}
+      SPRING_DATASOURCE_USERNAME: ${POSTGRES_USER}
+      SPRING_DATASOURCE_PASSWORD: ${POSTGRES_PASSWORD}
+      SPRING_JPA_HIBERNATE_DDL_AUTO: update
+      MANAGEMENT_ENDPOINT_HEALTH_SHOW_DETAILS: always
+
+    depends_on:
+      db:
+        condition: service_healthy
+
+    mem_limit: 512m
+    cpus: 1.0
+
+    networks:
+      - edge
+      - data
+
+  nginx:
+    image: nginx/nginx-unprivileged:stable-alpine
+
+    depends_on:
+      backend:
+        condition: service_healthy
+
+    ports:
+      - "127.0.0.1:18080:8080"
+
+    volumes:
+      - ./nginx/default.conf:/etc/nginx/conf.d/default.conf:ro
+
+    networks:
+      - edge
+
+volumes:
+  postgres_data:
+
+networks:
+  edge:
+    driver: bridge
+
+  data:
+    driver: bridge
+    internal: true
