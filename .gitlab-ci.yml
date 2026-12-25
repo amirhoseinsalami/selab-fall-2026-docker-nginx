@@ -6,6 +6,7 @@ workflow:
 
 stages:
   - verify
+  - gate
 
 lint:
   stage: verify
@@ -77,3 +78,16 @@ test-frontend:
       - backend/target/surefire-reports/
       - backend/target/playwright-e2e.log
       - ci/test-results/
+
+ci-gate:
+  stage: gate
+  image: alpine:3.22
+  needs:
+    - job: lint
+      artifacts: false
+    - job: test-backend
+      artifacts: false
+    - job: test-frontend
+      artifacts: false
+  script:
+    - echo 'Lint, backend tests and frontend tests all passed.'
