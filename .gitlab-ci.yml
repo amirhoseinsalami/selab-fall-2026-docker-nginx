@@ -16,3 +16,44 @@ lint:
     - mvn -B org.apache.maven.plugins:maven-checkstyle-plugin:3.6.0:check -Dcheckstyle.config.location=../ci/checkstyle.xml -Dcheckstyle.failOnViolation=true
     - cd ..
     - npx --yes --package=eslint@9.39.1 eslint --config ci/eslint.config.mjs frontend/src
+
+.postgres-check:
+  services:
+    - name: postgres:16-alpine
+      alias: postgres
+  variables:
+    POSTGRES_DB: selab_ci
+    POSTGRES_USER: selab_ci
+    POSTGRES_PASSWORD: $CI_POSTGRES_PASSWORD
+    CI_POSTGRES_URL: jdbc:postgresql://postgres:5432/selab_ci
+    CI_POSTGRES_USER: selab_ci
+  before_script:
+    - test -n "$CI_POSTGRES_PASSWORD" || (echo 'Set CI_POSTGRES_PASSWORD in GitLab CI/CD Variables' && exit 1)
+    - apt-get update && apt-get install -y --no-install-recommends postgresql-client
+    - |
+      for attempt in $(seq 1 60); do
+        if PGPASSWORD="$CI_POSTGRES_PASSWORD" psql -h postgres -U selab_ci -d selab_ci -c 'SELECT 1' > /dev/null 2>&1; then
+          echo 'PostgreSQL is ready'
+          break
+        fi
+        sleep 2
+      done
+      PGPASSWORD="$CI_POSTGRES_PASSWORD" psql -h postgres -U selab_ci -d selab_ci -c 'SELECT 1'
+
+test-backend:
+  extends: .postgres-check
+  stage: verify
+  image: maven:3.9-eclipse-temurin-17
+  script:
+    - cd backend
+    - mvn -B test
+    - mvn -B -Ptdd test
+    - mvn -B -Pcoverage test
+    - mvn -B -Pbdd test
+    - mvn -B -Pci-postgres test
+  artifacts:
+    when: always
+    reports:
+      junit: backend/target/surefire-reports/TEST-*.xml
+    paths:
+      - backend/target/surefire-reports/
