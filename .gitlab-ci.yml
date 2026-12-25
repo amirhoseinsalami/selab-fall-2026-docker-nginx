@@ -57,3 +57,23 @@ test-backend:
       junit: backend/target/surefire-reports/TEST-*.xml
     paths:
       - backend/target/surefire-reports/
+
+test-frontend:
+  extends: .postgres-check
+  stage: verify
+  image: node:22-bookworm
+  script:
+    - apt-get install -y --no-install-recommends openjdk-17-jdk-headless maven
+    - node --test ci/frontend-unit.test.mjs
+    - npm install --prefix ci --no-save --package-lock=false @playwright/test@1.51.1
+    - ci/node_modules/.bin/playwright install --with-deps chromium
+    - cd backend
+    - mvn -B -Pci-e2e test
+  artifacts:
+    when: always
+    reports:
+      junit: backend/target/surefire-reports/TEST-*.xml
+    paths:
+      - backend/target/surefire-reports/
+      - backend/target/playwright-e2e.log
+      - ci/test-results/
