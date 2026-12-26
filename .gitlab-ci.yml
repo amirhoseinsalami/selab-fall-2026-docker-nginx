@@ -69,7 +69,7 @@ test-frontend:
     - npm install --prefix ci --no-save --package-lock=false @playwright/test@1.51.1
     - ci/node_modules/.bin/playwright install --with-deps chromium
     - cd backend
-    - mvn -B -Pci-e2e test
+    - bash ./mvnw -B -Pci-e2e test
   artifacts:
     when: always
     reports:
