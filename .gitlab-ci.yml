@@ -7,6 +7,7 @@ workflow:
 stages:
   - verify
   - gate
+  - package
 
 lint:
   stage: verify
@@ -99,3 +100,27 @@ ci-gate:
       artifacts: false
   script:
     - echo 'Lint, backend tests and frontend tests all passed.'
+
+# Build jobs run on a dedicated, trusted Docker-socket Runner.
+build:
+  stage: package
+  image: docker:28-cli
+  tags:
+    - az6-docker
+  timeout: 3h
+  variables:
+    BUILD_CACHE_BENCHMARK: "1"
+  needs:
+    - job: ci-gate
+      artifacts: false
+  script:
+    - sh ci/build-images.sh
+  artifacts:
+    expire_in: 1 day
+    paths:
+      - ci-build/images.tar.gz
+      - ci-build/images.tar.gz.sha256
+      - ci-build/backend.id
+      - ci-build/nginx.id
+      - ci-build/timings.csv
+      - ci-build/cache-summary.txt
