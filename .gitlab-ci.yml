@@ -109,7 +109,8 @@ build:
     - az6-docker
   timeout: 3h
   variables:
-    BUILD_CACHE_BENCHMARK: "1"
+    BUILD_CACHE_BENCHMARK: "0"
+    IMAGE_TRANSFER_MODE: "local"
   needs:
     - job: ci-gate
       artifacts: false
@@ -118,9 +119,4 @@ build:
   artifacts:
     expire_in: 1 day
     paths:
-      - ci-build/images.tar.gz
-      - ci-build/images.tar.gz.sha256
-      - ci-build/backend.id
-      - ci-build/nginx.id
-      - ci-build/timings.csv
-      - ci-build/cache-summary.txt
+      - ci-build/

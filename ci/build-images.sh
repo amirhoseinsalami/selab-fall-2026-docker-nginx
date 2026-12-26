@@ -53,10 +53,21 @@ awk -F, '
     }
 ' "$out/timings.csv" | tee "$out/cache-summary.txt"
 
-# Only the final (cached) pair is exported; push imports exactly these images.
+# Both jobs can share the dedicated Runner's Docker daemon without uploading an image tarball.
+# Retain the portable archive mode for independent Docker daemons when network limits allow it.
+transfer_mode=${IMAGE_TRANSFER_MODE:-local}
+printf '%s\n' "$transfer_mode" > "$out/transfer-mode"
 docker image inspect --format '{{.Id}}' "$backend" > "$out/backend.id"
 docker image inspect --format '{{.Id}}' "$nginx" > "$out/nginx.id"
-docker image save "$backend" "$nginx" | gzip > "$out/images.tar.gz"
-(cd "$out" && sha256sum images.tar.gz > images.tar.gz.sha256)
-ls -lh "$out/images.tar.gz"
-cat "$out/backend.id" "$out/nginx.id" "$out/images.tar.gz.sha256"
+case "$transfer_mode" in
+    local)
+        echo 'Images remain in the shared Docker daemon; transferring only exact image IDs.'
+        ;;
+    archive)
+        docker image save "$backend" "$nginx" | gzip > "$out/images.tar.gz"
+        (cd "$out" && sha256sum images.tar.gz > images.tar.gz.sha256)
+        ls -lh "$out/images.tar.gz"
+        ;;
+    *) echo "Unsupported IMAGE_TRANSFER_MODE: $transfer_mode" >&2; exit 1 ;;
+esac
+cat "$out/backend.id" "$out/nginx.id"
