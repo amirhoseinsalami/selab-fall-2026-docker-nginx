@@ -8,6 +8,7 @@ stages:
   - verify
   - gate
   - package
+  - publish
 
 lint:
   stage: verify
@@ -120,3 +121,18 @@ build:
     expire_in: 1 day
     paths:
       - ci-build/
+
+push:
+  stage: publish
+  image: docker:28-cli
+  tags:
+    - az6-docker
+  timeout: 3h
+  needs:
+    - job: build
+      artifacts: true
+  rules:
+    - if: '$CI_PIPELINE_SOURCE == "push" && $CI_COMMIT_BRANCH == "experiment/ci-cd"'
+    - when: never
+  script:
+    - sh ci/push-images.sh
