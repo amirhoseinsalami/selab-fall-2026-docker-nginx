@@ -6,6 +6,12 @@ set -euo pipefail
 : "${GITHUB_ACTOR:?GitHub actor is required}"
 : "${GITHUB_TOKEN:?GitHub Actions token is required}"
 
+# Refuse direct invocation for pull requests or any other branch as well.
+if [[ "${GITHUB_EVENT_NAME:-}" != push || "${GITHUB_REF:-}" != refs/heads/experiment/ci-cd ]]; then
+    echo 'Publishing is permitted only on pushes to experiment/ci-cd.' >&2
+    exit 1
+fi
+
 out=ci-build
 registry=ghcr.io
 image_base="$registry/${GITHUB_REPOSITORY,,}"
@@ -26,9 +32,13 @@ for name in backend nginx; do
 done
 echo 'Both image IDs match the build artifacts.'
 
+# Keep registry credentials out of the runner's default Docker configuration.
+DOCKER_CONFIG=$(mktemp -d)
+export DOCKER_CONFIG
+trap 'rm -rf -- "$DOCKER_CONFIG"' EXIT
+
 # The short-lived token is scoped to this job and never passed as a command argument.
 printf '%s' "$GITHUB_TOKEN" | docker login "$registry" -u "$GITHUB_ACTOR" --password-stdin
-trap 'docker logout "$registry" >/dev/null 2>&1 || true' EXIT
 
 for name in backend nginx; do
     local_image="selab-ci/$name:$GITHUB_SHA"
@@ -43,3 +53,5 @@ for name in backend nginx; do
     docker image push "$image_base/$name:latest"
     echo "Published $image_base/$name:$GITHUB_SHA and $image_base/$name:latest"
 done
+
+docker logout "$registry"
