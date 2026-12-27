@@ -1,49 +1,45 @@
-#!/bin/sh
-set -eu
+#!/usr/bin/env bash
+set -euo pipefail
 
-: "${CI_REGISTRY:?Container Registry must be enabled in HamGit}"
-: "${CI_REGISTRY_IMAGE:?Container Registry must be enabled in HamGit}"
-: "${CI_REGISTRY_USER:?Registry user is unavailable}"
-: "${CI_JOB_TOKEN:?Job token is unavailable}"
+: "${GITHUB_SHA:?Commit SHA is required}"
+: "${GITHUB_REPOSITORY:?Repository is required}"
+: "${GITHUB_ACTOR:?GitHub actor is required}"
+: "${GITHUB_TOKEN:?GitHub Actions token is required}"
 
 out=ci-build
-backend="selab-ci-${CI_PROJECT_ID}/backend:${CI_COMMIT_SHA}"
-nginx="selab-ci-${CI_PROJECT_ID}/nginx:${CI_COMMIT_SHA}"
+registry=ghcr.io
+image_base="$registry/${GITHUB_REPOSITORY,,}"
 
-# For a different Docker daemon, load the portable artifact. Otherwise the dedicated
-# Runner shares the same Docker socket and the exact built images are already present.
-case "$(cat "$out/transfer-mode")" in
-    local) echo 'Using images from the shared Docker daemon.' ;;
-    archive)
-        (cd "$out" && sha256sum -c images.tar.gz.sha256)
-        docker image load --input "$out/images.tar.gz"
-        ;;
-    *) echo 'Unknown image transfer mode' >&2; exit 1 ;;
-esac
+# The build and push jobs run on separate GitHub-hosted Docker daemons.
+(cd "$out" && sha256sum -c images.tar.gz.sha256)
+docker image load --input "$out/images.tar.gz"
+
 for name in backend nginx; do
-    local_image="selab-ci-${CI_PROJECT_ID}/${name}:${CI_COMMIT_SHA}"
+    local_image="selab-ci/$name:$GITHUB_SHA"
     expected_id=$(cat "$out/$name.id")
-    actual_id=$(docker image inspect --format '{{.Id}}' "$local_image") || {
-        echo "Image missing: $local_image. Use the same Docker daemon or archive mode." >&2
-        exit 1
-    }
-    if [ "$expected_id" != "$actual_id" ]; then
+    actual_id=$(docker image inspect --format '{{.Id}}' "$local_image")
+    echo "$name: expected=$expected_id actual=$actual_id"
+    if [[ "$expected_id" != "$actual_id" ]]; then
         echo "Image identity mismatch for $name; refusing to publish." >&2
         exit 1
     fi
 done
 echo 'Both image IDs match the build artifacts.'
 
-# Use the automatically issued GitLab job token, not a PAT or committed secret.
-printf '%s' "$CI_JOB_TOKEN" | docker login "$CI_REGISTRY" -u "$CI_REGISTRY_USER" --password-stdin
+# The short-lived token is scoped to this job and never passed as a command argument.
+printf '%s' "$GITHUB_TOKEN" | docker login "$registry" -u "$GITHUB_ACTOR" --password-stdin
+trap 'docker logout "$registry" >/dev/null 2>&1 || true' EXIT
 
 for name in backend nginx; do
-    local_image="selab-ci-${CI_PROJECT_ID}/${name}:${CI_COMMIT_SHA}"
-    remote_image="$CI_REGISTRY_IMAGE/$name"
-    docker image tag "$local_image" "$remote_image:$CI_COMMIT_SHA"
+    local_image="selab-ci/$name:$GITHUB_SHA"
+    remote_image="$image_base/$name"
+    docker image tag "$local_image" "$remote_image:$GITHUB_SHA"
     docker image tag "$local_image" "$remote_image:latest"
-    docker image push "$remote_image:$CI_COMMIT_SHA"
-    docker image push "$remote_image:latest"
+    docker image push "$remote_image:$GITHUB_SHA"
 done
 
-docker logout "$CI_REGISTRY"
+# Publish latest only after both immutable SHA tags are available.
+for name in backend nginx; do
+    docker image push "$image_base/$name:latest"
+    echo "Published $image_base/$name:$GITHUB_SHA and $image_base/$name:latest"
+done
