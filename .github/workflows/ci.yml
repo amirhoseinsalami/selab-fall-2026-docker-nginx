@@ -75,3 +75,46 @@ jobs:
       - name: Stop test PostgreSQL
         if: always() && env.CI_POSTGRES_PASSWORD != ''
         run: docker compose -p selab-ci -f ci/compose-postgres.yml down -v
+
+  test-frontend:
+    runs-on: ubuntu-24.04
+    env:
+      CI_POSTGRES_URL: jdbc:postgresql://127.0.0.1:55432/selab_ci
+      CI_POSTGRES_USER: selab_ci
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run frontend unit tests
+        run: node --test ci/frontend-unit.test.mjs
+      - name: Install Playwright and headless Chromium
+        run: |
+          npm install --prefix ci --no-save --package-lock=false @playwright/test@1.51.1
+          ci/node_modules/.bin/playwright install --with-deps --only-shell chromium
+      - name: Start and check PostgreSQL
+        run: bash ci/start-test-postgres.sh
+      - name: Run browser E2E tests against the real application
+        working-directory: backend
+        run: bash ./mvnw -B -ntp -Pci-e2e test
+      - name: Upload frontend test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-test-reports
+          path: |
+            backend/target/surefire-reports/
+            backend/target/playwright-e2e.log
+            ci/test-results/
+          if-no-files-found: warn
+      - name: Stop test PostgreSQL
+        if: always() && env.CI_POSTGRES_PASSWORD != ''
+        run: docker compose -p selab-ci -f ci/compose-postgres.yml down -v
