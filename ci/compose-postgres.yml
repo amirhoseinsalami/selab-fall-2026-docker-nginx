@@ -1,0 +1,19 @@
+services:
+  db:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_DB: selab_ci
+      POSTGRES_USER: selab_ci
+      POSTGRES_PASSWORD: ${CI_POSTGRES_PASSWORD:?CI_POSTGRES_PASSWORD must be set}
+    ports:
+      - "127.0.0.1:55432:5432"
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - >-
+          PGPASSWORD="$$POSTGRES_PASSWORD" psql -h 127.0.0.1
+          -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"
+          -v ON_ERROR_STOP=1 -c 'SELECT 1' >/dev/null
+      interval: 3s
+      timeout: 5s
+      retries: 30

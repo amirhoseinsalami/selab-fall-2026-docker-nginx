@@ -35,3 +35,43 @@ jobs:
           -Dcheckstyle.failOnViolation=true
       - name: Frontend ESLint
         run: npx --yes --package=eslint@9.39.1 eslint --config ci/eslint.config.mjs frontend/src
+
+  test-backend:
+    runs-on: ubuntu-24.04
+    env:
+      CI_POSTGRES_URL: jdbc:postgresql://127.0.0.1:55432/selab_ci
+      CI_POSTGRES_USER: selab_ci
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+      - name: Start and check PostgreSQL
+        run: bash ci/start-test-postgres.sh
+      - name: Run base and regression tests
+        working-directory: backend
+        run: bash ./mvnw -B -ntp test
+      - name: Run previous lab test suites
+        working-directory: backend
+        run: |
+          bash ./mvnw -B -ntp -Ptdd test
+          bash ./mvnw -B -ntp -Pcoverage test
+          bash ./mvnw -B -ntp -Pbdd test
+      - name: Run real PostgreSQL integration test
+        working-directory: backend
+        run: bash ./mvnw -B -ntp -Pci-postgres test
+      - name: Upload backend test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-test-reports
+          path: backend/target/surefire-reports/
+          if-no-files-found: warn
+      - name: Stop test PostgreSQL
+        if: always() && env.CI_POSTGRES_PASSWORD != ''
+        run: docker compose -p selab-ci -f ci/compose-postgres.yml down -v
