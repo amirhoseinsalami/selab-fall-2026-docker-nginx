@@ -27,6 +27,8 @@ RUN apt-get update \
 COPY --from=build --chown=10001:10001 \
     /app/backend/target/selab-0.1.0.jar /app/app.jar
 
+ARG APP_VERSION=local
+ENV APP_VERSION=${APP_VERSION}
 ENV JAVA_TOOL_OPTIONS="-XX:MaxRAMPercentage=50.0"
 
 USER 10001:10001

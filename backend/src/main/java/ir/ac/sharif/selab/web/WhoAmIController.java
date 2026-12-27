@@ -50,6 +50,7 @@ public class WhoAmIController {
 
         return Map.of(
                 "instanceId", instanceId,
+                "version", System.getenv().getOrDefault("APP_VERSION", "local"),
                 "delayMs", delayMs
         );
     }

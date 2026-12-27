@@ -22,6 +22,10 @@ build_image() {
         options+=(--no-cache)
     fi
 
+    if [[ "$name" == backend ]]; then
+        options+=(--build-arg "APP_VERSION=$GITHUB_SHA")
+    fi
+
     echo "Build: $name ($mode), commit $GITHUB_SHA, runner ${RUNNER_NAME:-local}"
     start=$(date +%s%3N)
     docker buildx build --progress=plain --load "${options[@]}" \
