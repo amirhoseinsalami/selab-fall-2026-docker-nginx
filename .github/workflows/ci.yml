@@ -1,0 +1,37 @@
+name: CI
+
+on:
+  push:
+    branches: [experiment/ci-cd]
+  pull_request:
+    branches: [experiment/ci-cd]
+    types: [opened, synchronize, reopened]
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Java Checkstyle
+        working-directory: backend
+        run: >-
+          bash ./mvnw -B -ntp
+          org.apache.maven.plugins:maven-checkstyle-plugin:3.6.0:check
+          -Dcheckstyle.config.location=../ci/checkstyle.xml
+          -Dcheckstyle.failOnViolation=true
+      - name: Frontend ESLint
+        run: npx --yes --package=eslint@9.39.1 eslint --config ci/eslint.config.mjs frontend/src
