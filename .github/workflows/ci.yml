@@ -118,3 +118,10 @@ jobs:
       - name: Stop test PostgreSQL
         if: always() && env.CI_POSTGRES_PASSWORD != ''
         run: docker compose -p selab-ci -f ci/compose-postgres.yml down -v
+
+  ci-gate:
+    runs-on: ubuntu-24.04
+    needs: [lint, test-backend, test-frontend]
+    steps:
+      - name: Confirm all verification jobs passed
+        run: echo 'Lint, backend tests and frontend tests all passed.'
