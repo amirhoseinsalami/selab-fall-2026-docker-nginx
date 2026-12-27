@@ -110,7 +110,9 @@ wait_public_version() {
 start_release() {
     local mode=$1
     # Pull by immutable tags before replacing the running application.
-    dc pull backend nginx || return 1
+    if [[ "$mode" != rollback ]]; then
+        dc pull backend nginx || return 1
+    fi
     if [[ "$mode" == initial ]]; then
         dc up -d --no-build --wait --wait-timeout 120 db || return 1
         # The starter's demo data seeder is not designed for concurrent empty-DB initialization.
@@ -202,6 +204,33 @@ diagnostics() {
     cat "$evidence/failure-containers.log"
 }
 
+rollback() {
+    local old_backend old_nginx old_host
+    if [[ ! -f "$evidence/previous-good.json" ]]; then
+        log 'No verified healthy previous release; rollback is impossible.'
+        return 1
+    fi
+    old_backend=$(jq -er '.backend_tag' "$evidence/previous-good.json") || return 1
+    old_nginx=$(jq -er '.nginx_tag' "$evidence/previous-good.json") || return 1
+    old_host=$(jq -er '.db_host' "$evidence/previous-good.json") || return 1
+    log "ROLLBACK started: candidate=$GITHUB_SHA previous=$old_backend"
+    configure_release "$old_backend" "$old_nginx" "$old_host"
+    # Both previous images are already local. Do not build, pull again or touch DB volume.
+    if start_release rollback && smoke_test; then
+        record_healthy
+        jq -n --arg candidate "$GITHUB_SHA" --arg restored "$old_backend" \
+          '{result:"success",failed_candidate:$candidate,restored_version:$restored}' > "$evidence/rollback-result.json"
+        log "ROLLBACK SUCCEEDED: restored $old_backend and persistent data."
+        dc ps -a || true
+        return 0
+    fi
+    jq -n --arg candidate "$GITHUB_SHA" --arg restored "$old_backend" \
+      '{result:"failure",failed_candidate:$candidate,attempted_restore:$restored}' > "$evidence/rollback-result.json"
+    log "ROLLBACK FAILED for $old_backend."
+    dc logs --no-color --tail=80 backend nginx > "$evidence/rollback-containers.log" 2>&1 || true
+    return 1
+}
+
 log "Source-free deployment directory: $PWD"
 ls -1
 if [[ -n "$baseline" ]]; then
@@ -213,13 +242,24 @@ if [[ -n "$baseline" ]]; then
     fi
     record_healthy
     cp "$evidence/last-good.json" "$evidence/previous-good.json"
-    configure_release "$GITHUB_SHA" "$GITHUB_SHA" db
+    candidate_host=db
+    if [[ "${DEPLOY_SIMULATE_BAD_DB:-false}" == true ]]; then
+        candidate_host=invalid-db.invalid
+        log 'Intentional deployment-only fault enabled: invalid database host.'
+    fi
+    configure_release "$GITHUB_SHA" "$GITHUB_SHA" "$candidate_host"
     if ! start_release update || ! smoke_test; then
         log 'Candidate deployment failed.'
         diagnostics
+        rollback || log 'Automatic recovery did not pass.'
+        # Even successful recovery must leave the deploy job failed.
         exit 1
     fi
 else
+    if [[ "${DEPLOY_SIMULATE_BAD_DB:-false}" == true ]]; then
+        log 'Cannot demonstrate rollback without a previously published baseline.'
+        exit 1
+    fi
     configure_release "$GITHUB_SHA" "$GITHUB_SHA" db
     if ! start_release initial || ! smoke_test; then
         log 'First deployment failed; no verified healthy release exists.'

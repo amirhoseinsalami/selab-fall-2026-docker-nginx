@@ -225,6 +225,7 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           DEPLOY_BASELINE_SHA: ${{ vars.DEPLOY_BASELINE_SHA }}
+          DEPLOY_SIMULATE_BAD_DB: ${{ vars.DEPLOY_SIMULATE_BAD_DB == 'true' && github.run_attempt == '1' }}
         run: bash ci/deploy.sh
       - name: Upload deployment evidence
         if: always()
