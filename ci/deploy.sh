@@ -129,6 +129,67 @@ start_release() {
     wait_public_version "$BACKEND_TAG" || return 1
 }
 
+create_marker() {
+    local users instructor code title body course
+    users=$(curl -fsS --max-time 5 "$base_url/api/users") || return 1
+    instructor=$(jq -er '[.[] | select(.role == "INSTRUCTOR")][0].id' <<<"$users") || return 1
+    code="CD$(openssl rand -hex 5 | tr '[:lower:]' '[:upper:]')" || return 1
+    title="Deployment persistence $code"
+    body=$(jq -nc --arg code "$code" --arg title "$title" '{code:$code,title:$title}') || return 1
+    course=$(curl -fsS --max-time 5 -X POST "$base_url/api/courses" \
+      -H "X-Demo-User-Id: $instructor" -H 'Content-Type: application/json' --data "$body") || return 1
+    jq -e --arg code "$code" --arg title "$title" '.code == $code and .title == $title and (.id | type == "number")' <<<"$course" >/dev/null || return 1
+    jq -n --argjson instructor "$instructor" --argjson course "$course" \
+      '{instructor_id:$instructor,id:$course.id,code:$course.code,title:$course.title,status:$course.status}' > "$evidence/marker.json" || return 1
+    log "Created public API test data: $(jq -c . "$evidence/marker.json")"
+}
+
+verify_marker() {
+    local instructor id course
+    instructor=$(jq -er '.instructor_id' "$evidence/marker.json") || return 1
+    id=$(jq -er '.id' "$evidence/marker.json") || return 1
+    course=$(curl -fsS --max-time 5 "$base_url/api/courses/$id" -H "X-Demo-User-Id: $instructor") || return 1
+    jq -e --slurpfile marker "$evidence/marker.json" \
+      '.id == $marker[0].id and .code == $marker[0].code and .title == $marker[0].title and .status == $marker[0].status' <<<"$course" >/dev/null || return 1
+    printf '%s\n' "$course" > "$evidence/course-$BACKEND_TAG.json" || return 1
+    log "Persistent data verified via Nginx: $(jq -c . <<<"$course")"
+}
+
+smoke_test() {
+    local container response db_container volume id
+    local ids=()
+    log "Smoke test for $BACKEND_TAG"
+    wait_backends 3 || return 1
+    mapfile -t ids < <(dc ps -q backend)
+    for container in "${ids[@]}"; do
+        response=$(docker exec "$container" curl -fsS --max-time 3 http://127.0.0.1:8080/api/whoami) || return 1
+        jq -e --arg sha "$BACKEND_TAG" '.version == $sha and (.instanceId | type == "string")' <<<"$response" >/dev/null || return 1
+        log "Replica version verified: $(jq -c . <<<"$response")"
+    done
+    # A previous release returning HTTP 200 must not satisfy this check.
+    for id in 1 2 3; do
+        wait_public_version "$BACKEND_TAG" || return 1
+        sleep 0.25
+    done
+    cp "$evidence/whoami.json" "$evidence/whoami-$BACKEND_TAG.json" || return 1
+
+    db_container=$(dc ps -q db) || return 1
+    volume=$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "/var/lib/postgresql/data"}}{{.Name}}{{end}}{{end}}' "$db_container") || return 1
+    [[ -n "$volume" ]] || return 1
+    if [[ -f "$evidence/db-volume.txt" ]]; then
+        [[ "$volume" == "$(cat "$evidence/db-volume.txt")" ]] || { log 'Database volume changed!'; return 1; }
+    else
+        printf '%s\n' "$volume" > "$evidence/db-volume.txt" || return 1
+    fi
+    log "Database volume preserved: $volume"
+
+    if [[ ! -f "$evidence/marker.json" ]]; then
+        create_marker || return 1
+    fi
+    verify_marker || return 1
+    log "Smoke test PASSED for $BACKEND_TAG"
+}
+
 record_healthy() {
     jq -n --arg backend "$BACKEND_TAG" --arg nginx "$NGINX_TAG" --arg host "$BACKEND_DB_HOST" \
       '{backend_tag:$backend,nginx_tag:$nginx,db_host:$host}' > "$evidence/last-good.json"
@@ -145,7 +206,7 @@ log "Source-free deployment directory: $PWD"
 ls -1
 if [[ -n "$baseline" ]]; then
     configure_release "$baseline" "$baseline" db
-    if ! start_release initial; then
+    if ! start_release initial || ! smoke_test; then
         log 'Initial baseline failed; no verified healthy release exists.'
         diagnostics
         exit 1
@@ -153,14 +214,14 @@ if [[ -n "$baseline" ]]; then
     record_healthy
     cp "$evidence/last-good.json" "$evidence/previous-good.json"
     configure_release "$GITHUB_SHA" "$GITHUB_SHA" db
-    if ! start_release update; then
+    if ! start_release update || ! smoke_test; then
         log 'Candidate deployment failed.'
         diagnostics
         exit 1
     fi
 else
     configure_release "$GITHUB_SHA" "$GITHUB_SHA" db
-    if ! start_release initial; then
+    if ! start_release initial || ! smoke_test; then
         log 'First deployment failed; no verified healthy release exists.'
         diagnostics
         exit 1
