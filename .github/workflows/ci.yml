@@ -179,6 +179,7 @@ jobs:
           path: |
             docker-compose.prod.yml
             ci/deploy.sh
+            ci/measure-downtime.py
           if-no-files-found: error
           retention-days: 7
           overwrite: true

@@ -38,7 +38,42 @@ dc() {
     docker compose -p selab-prod -f docker-compose.prod.yml "$@"
 }
 
+probe_pid=""
+probe_stop="$evidence/probe.stop"
+
+start_probe() {
+    rm -f "$probe_stop"
+    python3 ci/measure-downtime.py --url "$base_url/api/whoami" --rate 2 --timeout 1 \
+      --stop-file "$probe_stop" --requests "$evidence/requests.csv" \
+      --summary "$evidence/downtime-summary.json" > "$evidence/probe.log" 2>&1 &
+    probe_pid=$!
+    log 'Downtime probe started: fixed 2 requests/s, timeout 1s.'
+    sleep 2
+    kill -0 "$probe_pid"
+}
+
+stop_probe() {
+    if [[ -n "$probe_pid" ]]; then
+        local rc=0
+        touch "$probe_stop"
+        wait "$probe_pid" || rc=$?
+        probe_pid=""
+        cat "$evidence/probe.log"
+        return "$rc"
+    fi
+}
+
+record_duration() {
+    local result=$1 end seconds
+    end=$(date +%s%3N)
+    seconds=$(awk -v ms="$((end - candidate_start))" 'BEGIN { printf "%.3f", ms/1000 }')
+    jq -n --arg result "$result" --argjson seconds "$seconds" \
+      '{candidate_result:$result,deployment_duration_seconds:$seconds}' > "$evidence/deployment-duration.json"
+    log "Candidate deployment $result; duration=$seconds seconds (includes image pulls and smoke checks)."
+}
+
 cleanup() {
+    stop_probe || true
     docker logout ghcr.io >/dev/null 2>&1 || true
     rm -rf -- "$DOCKER_CONFIG"
 }
@@ -248,13 +283,20 @@ if [[ -n "$baseline" ]]; then
         log 'Intentional deployment-only fault enabled: invalid database host.'
     fi
     configure_release "$GITHUB_SHA" "$GITHUB_SHA" "$candidate_host"
+    start_probe
+    candidate_start=$(date +%s%3N)
     if ! start_release update || ! smoke_test; then
+        record_duration failed
         log 'Candidate deployment failed.'
         diagnostics
         rollback || log 'Automatic recovery did not pass.'
+        # Keep probing until after the rollback result.
+        sleep 2
+        stop_probe || log 'Downtime probe did not complete.'
         # Even successful recovery must leave the deploy job failed.
         exit 1
     fi
+    record_duration success
 else
     if [[ "${DEPLOY_SIMULATE_BAD_DB:-false}" == true ]]; then
         log 'Cannot demonstrate rollback without a previously published baseline.'
@@ -268,5 +310,10 @@ else
     fi
 fi
 record_healthy
+if [[ -n "$probe_pid" ]]; then
+    # Retain successful requests after the new version is ready.
+    sleep 2
+    stop_probe
+fi
 dc ps -a
 log "Deployment succeeded: $GITHUB_SHA"
