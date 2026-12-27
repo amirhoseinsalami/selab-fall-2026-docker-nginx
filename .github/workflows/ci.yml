@@ -125,3 +125,27 @@ jobs:
     steps:
       - name: Confirm all verification jobs passed
         run: echo 'Lint, backend tests and frontend tests all passed.'
+
+  build:
+    runs-on: ubuntu-24.04
+    needs: ci-gate
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v4
+      - name: Build both images and measure layer cache
+        run: bash ci/build-images.sh
+      - name: Upload build timings and image IDs
+        uses: actions/upload-artifact@v4
+        with:
+          name: docker-build-report
+          path: |
+            ci-build/timings.csv
+            ci-build/cache-summary.txt
+            ci-build/backend.id
+            ci-build/nginx.id
+          if-no-files-found: error
+          retention-days: 7
+          overwrite: true

@@ -1,73 +1,71 @@
-#!/bin/sh
-set -eu
-set -o pipefail
+#!/usr/bin/env bash
+set -euo pipefail
+
+: "${GITHUB_SHA:?Commit SHA is required}"
+: "${GITHUB_REPOSITORY:?Repository is required}"
 
 out=ci-build
 mkdir -p "$out"
-backend="selab-ci-${CI_PROJECT_ID}/backend:${CI_COMMIT_SHA}"
-nginx="selab-ci-${CI_PROJECT_ID}/nginx:${CI_COMMIT_SHA}"
 printf 'mode,image,seconds\n' > "$out/timings.csv"
 
 docker version
 docker buildx version
-docker buildx inspect default
+docker buildx inspect --bootstrap
 
 build_image() {
-    mode=$1
-    name=$2
-    file=$3
-    tag=$4
-    echo "Build: $name ($mode), commit $CI_COMMIT_SHA, runner $CI_RUNNER_ID"
-    start=$(date +%s)
-    if [ "$mode" = no-cache ]; then
-        docker buildx build --builder default --progress=plain --load --no-cache \
-            --label "org.opencontainers.image.revision=$CI_COMMIT_SHA" \
-            --file "$file" --tag "$tag" .
-    else
-        docker buildx build --builder default --progress=plain --load \
-            --label "org.opencontainers.image.revision=$CI_COMMIT_SHA" \
-            --file "$file" --tag "$tag" .
+    local mode=$1 name=$2 file=$3
+    local tag="selab-ci/$name:$GITHUB_SHA"
+    local start end elapsed
+    local options=()
+
+    if [[ "$mode" == no-cache ]]; then
+        options+=(--no-cache)
     fi
-    elapsed=$(( $(date +%s) - start ))
+
+    echo "Build: $name ($mode), commit $GITHUB_SHA, runner ${RUNNER_NAME:-local}"
+    start=$(date +%s%3N)
+    docker buildx build --progress=plain --load "${options[@]}" \
+        --label "org.opencontainers.image.revision=$GITHUB_SHA" \
+        --label "org.opencontainers.image.source=${GITHUB_SERVER_URL:-https://github.com}/$GITHUB_REPOSITORY" \
+        --file "$file" --tag "$tag" .
+    end=$(date +%s%3N)
+    elapsed=$(awk -v ms="$((end - start))" 'BEGIN { printf "%.3f", ms/1000 }')
     printf '%s,%s,%s\n' "$mode" "$name" "$elapsed" | tee -a "$out/timings.csv"
 }
 
-# Compare the same commit, Dockerfiles and runner. No global cache is deleted.
-if [ "${BUILD_CACHE_BENCHMARK:-0}" = 1 ]; then
-    build_image no-cache backend Dockerfile "$backend"
-    build_image no-cache nginx nginx/Dockerfile "$nginx"
-fi
-build_image cached backend Dockerfile "$backend"
-build_image cached nginx nginx/Dockerfile "$nginx"
+# Same commit, runner, builder and Dockerfile in both measurements.
+# The no-cache build populates the builder's layers for the subsequent cached build.
+build_image no-cache backend Dockerfile
+build_image cached backend Dockerfile
+build_image no-cache nginx nginx/Dockerfile
+build_image cached nginx nginx/Dockerfile
 
 awk -F, '
     NR > 1 { if ($1 == "no-cache") cold[$2] = $3; else warm[$2] = $3 }
     END {
         n = split("backend nginx", names, " ")
         for (i = 1; i <= n; i++) {
-            name = names[i]; total_cold += cold[name]; total_warm += warm[name]
-            if (cold[name] > 0) printf "%s: no-cache=%ds cached=%ds reduction=%.2f%%\n", name, cold[name], warm[name], (cold[name]-warm[name])*100/cold[name]
-            else printf "%s: cached=%ds\n", name, warm[name]
+            name = names[i]
+            total_cold += cold[name]; total_warm += warm[name]
+            if (cold[name] <= 0) exit 1
+            printf "%s: no-cache=%.3fs cached=%.3fs reduction=%.2f%%\n", name, cold[name], warm[name], (cold[name]-warm[name])*100/cold[name]
         }
-        if (total_cold > 0) printf "TOTAL: no-cache=%ds cached=%ds reduction=%.2f%%\n", total_cold, total_warm, (total_cold-total_warm)*100/total_cold
+        printf "TOTAL: no-cache=%.3fs cached=%.3fs reduction=%.2f%%\n", total_cold, total_warm, (total_cold-total_warm)*100/total_cold
     }
 ' "$out/timings.csv" | tee "$out/cache-summary.txt"
 
-# Both jobs can share the dedicated Runner's Docker daemon without uploading an image tarball.
-# Retain the portable archive mode for independent Docker daemons when network limits allow it.
-transfer_mode=${IMAGE_TRANSFER_MODE:-local}
-printf '%s\n' "$transfer_mode" > "$out/transfer-mode"
-docker image inspect --format '{{.Id}}' "$backend" > "$out/backend.id"
-docker image inspect --format '{{.Id}}' "$nginx" > "$out/nginx.id"
-case "$transfer_mode" in
-    local)
-        echo 'Images remain in the shared Docker daemon; transferring only exact image IDs.'
-        ;;
-    archive)
-        docker image save "$backend" "$nginx" | gzip > "$out/images.tar.gz"
-        (cd "$out" && sha256sum images.tar.gz > images.tar.gz.sha256)
-        ls -lh "$out/images.tar.gz"
-        ;;
-    *) echo "Unsupported IMAGE_TRANSFER_MODE: $transfer_mode" >&2; exit 1 ;;
-esac
-cat "$out/backend.id" "$out/nginx.id"
+# Keep the identity of the final (cached) builds.
+for name in backend nginx; do
+    docker image inspect --format '{{.Id}}' "selab-ci/$name:$GITHUB_SHA" > "$out/$name.id"
+    printf '%s image ID: %s\n' "$name" "$(cat "$out/$name.id")"
+done
+
+if [[ -n "${GITHUB_STEP_SUMMARY:-}" ]]; then
+    {
+        echo '### Docker Buildx cache benchmark'
+        echo 'Same commit and runner; cold and cached measurements include local image loading.'
+        echo '~~~text'
+        cat "$out/cache-summary.txt"
+        echo '~~~'
+    } >> "$GITHUB_STEP_SUMMARY"
+fi
