@@ -225,8 +225,8 @@ jobs:
         working-directory: ${{ runner.temp }}/selab-deploy
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          DEPLOY_BASELINE_SHA: ${{ vars.DEPLOY_BASELINE_SHA }}
-          DEPLOY_SIMULATE_BAD_DB: ${{ vars.DEPLOY_SIMULATE_BAD_DB == 'true' && github.run_attempt == '1' }}
+          DEPLOY_BASELINE_SHA: ${{ vars.DEPLOY_BASELINE_SHA || '037bcda8891d75793280c2d42d3d1cf7562aed26' }}
+          DEPLOY_SIMULATE_BAD_DB: ${{ contains(github.event.head_commit.message, '[rollback-demo]') && github.run_attempt == '1' }}
         run: bash ci/deploy.sh
       - name: Upload deployment evidence
         if: always()
